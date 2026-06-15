@@ -1,0 +1,138 @@
+import streamlit as st
+from typing import List
+from openai import OpenAI
+from pydantic import BaseModel, Field
+
+# ==========================================
+# 1. 網頁基本配置與標題
+# ==========================================
+st.set_page_config(
+    page_title="AI 智能旅遊行程規劃助手",
+    page_icon="✈️",
+    layout="wide"
+)
+
+st.title("✈️ AI 智能旅遊行程規劃助手")
+st.markdown("輸入您的旅遊目的地與需求，AI 將自動為您彙整出一份包含**時間、地點、花費、天數及細節**的完整行程表。")
+
+# ==========================================
+# 2. 側邊欄：設定 API 金鑰（保護隱私）
+# ==========================================
+st.sidebar.header("🔑 金鑰設定")
+api_key = st.sidebar.text_input("請輸入您的 OpenAI API Key", type="password")
+st.sidebar.markdown("""
+[如何取得 OpenAI API Key？](https://platform.openai.com/api-keys)  
+*安全提示：此網頁為前端直接請求，您的 Key 僅會用於此次瀏覽器連線，絕不會被記錄或儲存。*
+""")
+
+# ==========================================
+# 3. 使用 Pydantic 定義旅遊行程表的結構
+# ==========================================
+class ActivityDetail(BaseModel):
+    time_slot: str = Field(description="具體時間段或時間點，例如：09:00 - 11:00 或 18:30")
+    location: str = Field(description="景點或餐廳的名稱")
+    activity_description: str = Field(description="旅遊細節說明、特色介紹、交通方式或注意事項")
+    estimated_cost: int = Field(description="此單項活動、門票或餐飲的預估花費（請以整數回傳）")
+
+class DailyItinerary(BaseModel):
+    day_number: int = Field(description="第幾天的行程，例如：1, 2, 3")
+    date_note: str = Field(description="日期標記，例如：Day 1 啟程、Day 2 文化之旅")
+    activities: List[ActivityDetail] = Field(description="當天的行程活動列表")
+    daily_cost_subtotal: int = Field(description="當天所有活動花費的小計")
+
+class TravelItinerary(BaseModel):
+    destination: str = Field(description="旅遊目的地")
+    total_days: int = Field(description="旅遊總天數")
+    currency: str = Field(description="預算使用的貨幣單位，例如：TWD, JPY, USD")
+    total_estimated_budget: int = Field(description="整個行程的總預估花費")
+    trip_summary: str = Field(description="這趟旅程的整體風格摘要或溫馨提醒")
+    daily_schedule: List[DailyItinerary] = Field(description="每日詳細行程規劃")
+
+# ==========================================
+# 4. 主畫面：使用者輸入表單
+# ==========================================
+with st.form("itinerary_form"):
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        user_destination = st.text_input("📍 旅遊目的地", value="東京")
+        user_days = st.number_input("📅 旅遊天數", min_value=1, max_value=30, value=3)
+        
+    with col2:
+        user_budget = st.text_input("💰 預算限制與花費偏好", value="大約 30,000 新台幣（不含機票），重視 CP 值美食")
+        user_style = st.text_area("🎯 偏好風格 / 特殊需求", value="動漫聖地巡禮 + 潮流購物 + 淺草歷史文化，行程充實但不希望太趕")
+
+    submit_button = st.form_submit_button(label="🧙‍♂️ 開始自動彙整完整行程表")
+
+# ==========================================
+# 5. 按鈕觸發：呼叫 AI 並渲染美化網頁
+# ==========================================
+if submit_button:
+    if not api_key:
+        st.error("❌ 請先在左側邊欄輸入您的 OpenAI API Key 才能開始規劃行程！")
+    else:
+        # 初始化客戶端
+        client = OpenAI(api_key=api_key)
+        
+        prompt = f"""
+        請為我規劃一個完整的旅遊行程表。
+        目的地：{user_destination}
+        天數：{user_days} 天
+        預算限制/風格：{user_budget}
+        偏好風格：{user_style}
+        
+        請詳細規劃每天的時間、地點、花費金額以及旅遊細節。所有數據必須精確，且每日小計與總預算必須計算正確。
+        """
+        
+        # 顯示載入動畫
+        with st.spinner("🔮 AI 正在為您量身打造專屬行程，並精密計算預算中... 請稍候 10-15 秒..."):
+            try:
+                response = client.beta.chat.completions.parse(
+                    model="gpt-4o",
+                    messages=[
+                        {"role": "system", "content": "你是一位專業的 AI 導遊與旅遊規劃師。請根據用戶需求，提供結構嚴謹、細節豐富且預算合理的旅遊行程表。"},
+                        {"role": "user", "content": prompt}
+                    ],
+                    response_format=TravelItinerary,
+                    temperature=0.7
+                )
+                result: TravelItinerary = response.choices[0].message.parsed
+                
+                # ---- 開始在網頁上漂亮地呈現結果 ----
+                st.success("🎉 專屬旅遊行程表生成成功！")
+                
+                st.header(f"📊 {result.destination} · {result.total_days} 天總覽")
+                
+                # 使用計分板元件展示總預算
+                st.metric(label="💰 預估總花費", value=f"{result.total_estimated_budget:,.0f} {result.currency}")
+                st.info(f"💡 **AI 導遊的溫馨提醒：** {result.trip_summary}")
+                
+                st.divider()
+                
+                # 循環渲染每一天的行程（利用手風琴摺疊選單 Expander）
+                for day in result.daily_schedule:
+                    with st.expander(f"📅 第 {day.day_number} 天：{day.date_note} (當日小計: {day.daily_cost_subtotal:,.0f} {result.currency})", expanded=True):
+                        
+                        # 建立結構化表格
+                        table_data = []
+                        for act in day.activities:
+                            table_data.append({
+                                "時間": act.time_slot,
+                                "地點/餐廳": act.location,
+                                "旅遊細節、交通與注意事項": act.activity_description,
+                                f"預估花費 ({result.currency})": f"{act.estimated_cost:,.0f}"
+                            })
+                        
+                        # 輸出表格到網頁上
+                        st.table(table_data)
+                        
+                # 提供原始 JSON 檔案下載，方便未來串接
+                st.download_button(
+                    label="📥 下載行程 JSON 資料檔",
+                    data=result.model_dump_json(indent=4),
+                    file_name=f"itinerary_{user_destination}.json",
+                    mime="application/json"
+                )
+                
+            except Exception as e:
+                st.error(f"生成失敗，請檢查您的 API Key 是否正確或餘額是否充足。錯誤訊息: {e}")  
